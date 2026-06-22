@@ -1,0 +1,120 @@
+# Export Constant Contact campaign data to CSV and sync to Google Drive.
+#
+# Required GitHub secrets (Settings → Secrets and variables → Actions):
+#   CONSTANT_CONTACT_CLIENT_ID
+#   CONSTANT_CONTACT_CLIENT_SECRET
+#   CONSTANT_CONTACT_REFRESH_TOKEN   (from npm run cc-auth → .constant-contact-tokens.json)
+#   GOOGLE_SERVICE_ACCOUNT_JSON      (full JSON key file contents)
+#   GOOGLE_DRIVE_FOLDER_ID           (Drive folder ID; share folder with service account email)
+#
+# Setup Google Drive:
+#   1. Google Cloud Console → enable Drive API → create service account → download JSON key
+#   2. Create a Drive folder (e.g. "CC Migration Export")
+#   3. Share that folder with the service account email as Editor
+#   4. Folder ID is in the URL: .../folders/FOLDER_ID
+#
+# Re-run this workflow until all campaigns are exported (6h limit per run).
+# Progress is restored from Drive at the start of each run (--skip-existing).
+
+name: CC migration export
+
+on:
+  workflow_dispatch:
+    inputs:
+      skip_existing:
+        description: Skip campaigns already in Drive export
+        type: boolean
+        default: true
+      include_drafts:
+        description: Include non-Done campaigns
+        type: boolean
+        default: false
+
+jobs:
+  export:
+    runs-on: ubuntu-latest
+    timeout-minutes: 360
+
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Setup Node
+        uses: actions/setup-node@v4
+        with:
+          node-version: '20'
+          cache: npm
+
+      - name: Install dependencies
+        run: npm ci
+
+      - name: Install rclone
+        run: |
+          curl -fsSL https://rclone.org/install.sh | sudo bash
+          rclone version
+
+      - name: Configure Google Drive (service account)
+        env:
+          GOOGLE_SERVICE_ACCOUNT_JSON: ${{ secrets.GOOGLE_SERVICE_ACCOUNT_JSON }}
+          GOOGLE_DRIVE_FOLDER_ID: ${{ secrets.GOOGLE_DRIVE_FOLDER_ID }}
+        run: |
+          if [ -z "$GOOGLE_SERVICE_ACCOUNT_JSON" ] || [ -z "$GOOGLE_DRIVE_FOLDER_ID" ]; then
+            echo "::error::Set GOOGLE_SERVICE_ACCOUNT_JSON and GOOGLE_DRIVE_FOLDER_ID secrets"
+            exit 1
+          fi
+          echo "$GOOGLE_SERVICE_ACCOUNT_JSON" > "$RUNNER_TEMP/gdrive-sa.json"
+          cat > "$RUNNER_TEMP/rclone.conf" << EOF
+          [gdrive]
+          type = drive
+          scope = drive
+          service_account_file = $RUNNER_TEMP/gdrive-sa.json
+          root_folder_id = $GOOGLE_DRIVE_FOLDER_ID
+          EOF
+          echo "RCLONE_CONFIG=$RUNNER_TEMP/rclone.conf" >> "$GITHUB_ENV"
+
+      - name: Restore progress from Google Drive
+        run: |
+          mkdir -p cc-migration-export
+          rclone copy gdrive: cc-migration-export/ -v --stats-one-line
+          echo "Restored campaign folders: $(find cc-migration-export/campaigns -name campaign-meta.json 2>/dev/null | wc -l)"
+
+      - name: Constant Contact tokens
+        env:
+          CC_REFRESH: ${{ secrets.CONSTANT_CONTACT_REFRESH_TOKEN }}
+        run: |
+          if [ -z "$CC_REFRESH" ]; then
+            echo "::error::Set CONSTANT_CONTACT_REFRESH_TOKEN secret"
+            exit 1
+          fi
+          node --input-type=module - <<'JS'
+          import fs from 'fs';
+          const refresh = process.env.CC_REFRESH.trim();
+          fs.writeFileSync('.constant-contact-tokens.json', JSON.stringify({
+            access_token: '',
+            refresh_token: refresh,
+            expires_at: 0,
+          }, null, 2));
+          JS
+
+      - name: Export campaigns
+        env:
+          CONSTANT_CONTACT_CLIENT_ID: ${{ secrets.CONSTANT_CONTACT_CLIENT_ID }}
+          CONSTANT_CONTACT_CLIENT_SECRET: ${{ secrets.CONSTANT_CONTACT_CLIENT_SECRET }}
+        run: |
+          ARGS=(--all-campaigns)
+          if [ "${{ inputs.skip_existing }}" = "true" ]; then ARGS+=(--skip-existing); fi
+          if [ "${{ inputs.include_drafts }}" = "true" ]; then ARGS+=(--include-drafts); fi
+          npm run cc-export-engagement -- "${ARGS[@]}" 2>&1 | tee cc-migration-export/export.log
+
+      - name: Sync to Google Drive
+        run: |
+          rclone sync cc-migration-export/ gdrive: -v --stats-one-line
+          echo "Drive campaign folders: $(rclone lsf gdrive:campaigns --dirs 2>/dev/null | wc -l)"
+
+      - name: Upload run log artifact
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: cc-export-log-${{ github.run_number }}
+          path: cc-migration-export/export.log
+          if-no-files-found: ignore

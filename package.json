@@ -1,0 +1,36 @@
+{
+  "name": "cloudinary-email-processor",
+  "version": "1.0.0",
+  "description": "Upload images to Cloudinary and update email.html (npm run process)",
+  "type": "module",
+  "bin": {
+    "process-email": "./scripts/process-email.js",
+    "process-email-setup": "./scripts/setup.js"
+  },
+  "scripts": {
+    "process": "node scripts/process-email.js",
+    "serve": "node scripts/server.js",
+    "setup": "node scripts/setup.js",
+    "cc-auth": "node scripts/constant-contact-auth.js",
+    "cc-campaign": "node scripts/constant-contact-campaign.js",
+    "cc-export-engagement": "node scripts/constant-contact-export-engagement.js",
+    "brevo-campaign": "node scripts/brevo-campaign.js"
+  },
+  "keywords": [
+    "cloudinary",
+    "email",
+    "images",
+    "upload",
+    "cli"
+  ],
+  "author": "",
+  "license": "MIT",
+  "dependencies": {
+    "busboy": "^1.6.0",
+    "cloudinary": "^1.41.0",
+    "dotenv": "^16.4.5",
+    "express": "^5.2.1",
+    "extract-zip": "^2.0.1",
+    "multer": "^2.0.2"
+  }
+}

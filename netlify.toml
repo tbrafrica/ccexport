@@ -1,0 +1,19 @@
+# Netlify config for the email processor UI
+
+[build]
+  publish = "public"
+  functions = "netlify/functions"
+
+# Forward /api/process-zip to the serverless function
+[[redirects]]
+  from = "/api/process-zip"
+  to = "/.netlify/functions/process-zip"
+  status = 200
+  force = true
+
+# Include scripts and root files so the function can run the pipeline
+[functions]
+  node_bundler = "esbuild"
+  included_files = ["scripts/**", "package.json"]
+  [functions.process-zip]
+    timeout = 60
